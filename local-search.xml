@@ -4,6 +4,31 @@
   
   
   <entry>
+    <title>MySql 搭配MyBatisPlus转Postgres遇到的一些问题</title>
+    <link href="/2026/12/02/postgre/"/>
+    <url>/2026/12/02/postgre/</url>
+    
+    <content type="html"><![CDATA[<h2 id="与MyBatisPlus的兼容问题"><a href="#与MyBatisPlus的兼容问题" class="headerlink" title="与MyBatisPlus的兼容问题"></a>与MyBatisPlus的兼容问题</h2><h3 id="问题背景"><a href="#问题背景" class="headerlink" title="问题背景"></a>问题背景</h3><p>MyBatis-Plus <code>3.5.9+</code> 版本内置的 <code>selectOne(Wrapper)</code> 底层采用<strong>游标（Cursor）查询</strong>实现。<br>在搭配 PostgreSQL JDBC 驱动使用时存在兼容性问题：游标对应的 <code>ResultSet</code> 关闭后，PostgreSQL 会同步关闭底层 <code>Statement</code>，抛出异常：</p><blockquote><p><code>statement has been closed</code></p></blockquote><h3 id="解决方案"><a href="#解决方案" class="headerlink" title="解决方案"></a>解决方案</h3><p>重写 <code>selectOne</code> 方法，放弃游标查询逻辑，改为基于 <code>selectList</code> 实现，<strong>对外语义保持和原生 selectOne 完全一致</strong>：</p><ol><li>无数据：返回 <code>null</code></li><li>多条数据且 <code>throwEx = true</code>：抛出 <code>TooManyResultsException</code></li><li>多条数据且 <code>throwEx = false</code>：返回第一条记录</li></ol><h3 id="代码实现"><a href="#代码实现" class="headerlink" title="代码实现"></a>代码实现</h3><figure class="highlight pgsql"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br><span class="line">10</span><br><span class="line">11</span><br><span class="line">12</span><br><span class="line">13</span><br><span class="line">14</span><br><span class="line">15</span><br><span class="line">16</span><br><span class="line">17</span><br><span class="line">18</span><br><span class="line">19</span><br><span class="line">20</span><br><span class="line">21</span><br><span class="line">22</span><br><span class="line">23</span><br></pre></td><td class="code"><pre><code class="hljs pgsql"><span class="hljs-comment">/**</span><br><span class="hljs-comment"> * 重写 MyBatis-Plus 的 selectOne(Wrapper) 方法</span><br><span class="hljs-comment"> *</span><br><span class="hljs-comment"> * 原因：MyBatis-Plus 3.5.9+ 的 selectOne 内部使用 Cursor（游标）查询，配合 PostgreSQL 驱动时，</span><br><span class="hljs-comment"> * 游标 ResultSet 关闭后 PG 会关闭底层 Statement，导致 &quot;statement has been closed&quot; 报错。</span><br><span class="hljs-comment"> * 这里改为基于 selectList 实现，语义保持一致（多条时抛 TooManyResultsException），绕开游标路径。</span><br><span class="hljs-comment"> */</span><br>@Override<br><span class="hljs-keyword">default</span> T selectOne(<span class="hljs-keyword">Wrapper</span>&lt;T&gt; queryWrapper) &#123;<br>    <span class="hljs-keyword">return</span> selectOne(queryWrapper, <span class="hljs-keyword">true</span>);<br>&#125;<br><br>@Override<br><span class="hljs-keyword">default</span> T selectOne(<span class="hljs-keyword">Wrapper</span>&lt;T&gt; queryWrapper, <span class="hljs-type">boolean</span> throwEx) &#123;<br>    List&lt;T&gt; list = selectList(queryWrapper);<br>    <span class="hljs-keyword">if</span> (CollUtil.isEmpty(list)) &#123;<br>        <span class="hljs-keyword">return</span> <span class="hljs-keyword">null</span>;<br>    &#125;<br>    <span class="hljs-keyword">if</span> (throwEx &amp;&amp; list.size() &gt; <span class="hljs-number">1</span>) &#123;<br>        throw <span class="hljs-built_in">new</span> TooManyResultsException(&quot;Expected one result (or null) to be returned by selectOne(), but found: &quot; + list.size());<br>    &#125;<br>    <span class="hljs-keyword">return</span> list.<span class="hljs-keyword">get</span>(<span class="hljs-number">0</span>);<br>&#125;<br></code></pre></td></tr></table></figure><h2 id="删除语法的问题"><a href="#删除语法的问题" class="headerlink" title="删除语法的问题"></a>删除语法的问题</h2><h3 id="MySql按条件删除，基于MyBatisPlus"><a href="#MySql按条件删除，基于MyBatisPlus" class="headerlink" title="MySql按条件删除，基于MyBatisPlus"></a>MySql按条件删除，基于MyBatisPlus</h3><figure class="highlight java"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br></pre></td><td class="code"><pre><code class="hljs java">DELETE FROM infra_api_access_log WHERE create_time &lt; #&#123;createTime&#125; LIMIT #&#123;limit&#125;;<br><br></code></pre></td></tr></table></figure><h3 id="Postgres按条件删除，基于MyBatisPlus"><a href="#Postgres按条件删除，基于MyBatisPlus" class="headerlink" title="Postgres按条件删除，基于MyBatisPlus"></a>Postgres按条件删除，基于MyBatisPlus</h3><figure class="highlight java"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br></pre></td><td class="code"><pre><code class="hljs java"><span class="hljs-string">&quot;DELETE FROM infra_api_access_log WHERE id IN &quot;</span> +<br>            <span class="hljs-string">&quot;(SELECT id FROM infra_api_access_log WHERE create_time &lt; #&#123;createTime&#125; LIMIT #&#123;limit&#125;&quot;</span> +<br>            <span class="hljs-string">&quot; FOR UPDATE SKIP LOCKED)&quot;</span><br></code></pre></td></tr></table></figure><h3 id="主要区别"><a href="#主要区别" class="headerlink" title="主要区别"></a>主要区别</h3><p>PostgreSQL **不支持 <code>DELETE … LIMIT</code>**，如需按条数限制删除，一般用 <code>IN + 子查询</code> 实现；<br><code>FOR UPDATE SKIP LOCKED</code> 是 PG 原生支持的并发安全取删语法，MySQL 9.0+ 才提供该能力。</p>]]></content>
+    
+    
+    
+    <tags>
+      
+      <tag>mysql</tag>
+      
+      <tag>postgres</tag>
+      
+      <tag>mybatis-plus</tag>
+      
+      <tag>delete</tag>
+      
+    </tags>
+    
+  </entry>
+  
+  
+  
+  <entry>
     <title>Spring Boot接入极光推送api sdk</title>
     <link href="/2026/11/04/springboot-jpush/"/>
     <url>/2026/11/04/springboot-jpush/</url>
